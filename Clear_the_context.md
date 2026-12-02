@@ -18,16 +18,29 @@
       - [Joint model](#joint-model)
   - [The smoothing problem](#the-smoothing-problem)
   - [Filters: course \& qualitative explanation](#filters-course--qualitative-explanation)
-    - [Typical algorithm, FK, and Filters](#typical-algorithm-fk-and-filters)
-    - [Expression of G\_t, choice of M\_t](#expression-of-g_t-choice-of-m_t)
+    - [Global algorithm, FK and Filters](#global-algorithm-fk-and-filters)
+    - [Purpose of Filtering and why consider different approaches](#purpose-of-filtering-and-why-consider-different-approaches)
+      - [Purpose of filtering](#purpose-of-filtering)
+      - [Why consider different approaches](#why-consider-different-approaches)
     - [Bootstrap vs Guided (qualitative)](#bootstrap-vs-guided-qualitative)
+      - [Algorithms](#algorithms)
+      - [Discussion](#discussion)
+    - [Auxiliary particle filter (APF)](#auxiliary-particle-filter-apf)
+      - [Resampling uses the past, auxiliary function the future](#resampling-uses-the-past-auxiliary-function-the-future)
+      - [The ideal auxiliary function, and idea of flat weights](#the-ideal-auxiliary-function-and-idea-of-flat-weights)
+      - [THe algorithm](#the-algorithm)
   - ["Methods" section of the paper](#methods-section-of-the-paper)
     - [Particle filter (algo 1)](#particle-filter-algo-1)
     - [CMJP (algo 2)](#cmjp-algo-2)
+    - [Using Lookahead likelihood to improve the filter (empty)](#using-lookahead-likelihood-to-improve-the-filter-empty)
     - [Choice of waypoints (empty)](#choice-of-waypoints-empty)
-    - [Lokkahead likelihood (empty)](#lokkahead-likelihood-empty)
     - [EM and Variationnal Bayes for MLE (empty)](#em-and-variationnal-bayes-for-mle-empty)
   - [Other parts](#other-parts)
+    - [Misc](#misc)
+    - [Marginal likelihood (remark in paper, not used in algo)](#marginal-likelihood-remark-in-paper-not-used-in-algo)
+      - [The concept](#the-concept)
+      - [Link with L\_t in the course](#link-with-l_t-in-the-course)
+      - [What the paper does](#what-the-paper-does)
 
 
 ## Understanding the sequential coalescent with recombination model
@@ -380,7 +393,7 @@ Smoothing estimates $p(X_u | Y_{0:s})$ for $u < s$ at (biological) time $s.$ The
 | Smoothing at time $t$: recover the whole trajectory of the robot $X_{0:t}$ observing the sensors $Y_{0:t}$ | Smoothing at time $s$: recover all the tree up until the genome of index $s$. |
 
 ## Filters: course & qualitative explanation
-### Typical algorithm, FK, and Filters
+### Global algorithm, FK and Filters
 Typical algorithm: 
 $$
 \begin{array}{rl}
@@ -417,36 +430,160 @@ $$
   M_t(x_{t-1}, dx_t)G_t(x_{t-1}, x_t) &= P_t(x_{t-1}, dx_t)f_t(y_t | x_t).
 \end{align*}
 $$
+FK Auxiliary model:
+$$
+\begin{align*}
+  \mathbb{M}_0(dx_0)G_0(x_0) &= \mathbb{P}_0(dx_0)f_0(y_0 | x_0)\eta_0(x_0), \\
+  M_t(x_{t-1}, dx_t)G_t(x_{t-1}, x_t) &= P_t(x_{t-1}, dx_t)f_t(y_t | x_t)\frac{\eta_{t}(x_t)}{\eta_{t-1}(x_{t-1})}.
+\end{align*}
+$$
+### Purpose of Filtering and why consider different approaches
 
-### Expression of G_t, choice of M_t
-You aren't supposed to work out all four. The system is underdetermined on purpose, and the free choice is exactly what the guided filter lets you design.
+#### Purpose of filtering
+Intuitively, we aim at approximating the smoothing distribution
+$$
+\mathbb{P}(X_{0:t}\in dx_{0:t} \mid Y_{0:t}=y_{0:t}).
+$$
+**Target of a Feynman–Kac model.** Given the proposals and the potentials, the FK model defines
+$$
+\mathbb{M}_t(dx_{0:t}) = \mathbb{M}_0(dx_0)\prod_{s=1}^{t} M_s(x_{s-1},dx_s),
+$$
+$$
+\mathbb{Q}_t(dx_{0:t}) = \frac{1}{L_t}\, G_0(x_0)\prod_{s=1}^{t} G_s(x_{s-1},x_s)\;\mathbb{M}_t(dx_{0:t}),
+\qquad
+L_t = \mathbb{E}_{\mathbb{M}_t}\left[ G_0(X_0)\prod_{s=1}^{t} G_s(X_{s-1},X_s) \right].
+$$
+Depending on the FK model:
+- **Bootstrap and guided:** the target is the smoothing distribution
+$$
+\mathbb{Q}_t(dx_{0:t}) = \mathbb{P}(X_{0:t}\in dx_{0:t} \mid Y_{0:t}=y_{0:t}),
+\qquad
+L_t = p(y_{0:t}).
+$$
+- **Auxiliary:** the $\eta$ factors telescope, so the target is tilted by $\eta_t$
+$$
+\mathbb{Q}_t(dx_{0:t}) \propto \mathbb{P}(X_{0:t}\in dx_{0:t} \mid Y_{0:t}=y_{0:t})\;\eta_t(x_t),
+\qquad
+L_t = p(y_{0:t})\;\mathbb{E}\left[\eta_t(X_t) \mid Y_{0:t}=y_{0:t}\right].
+$$
 
+**What we know and what we don't**
+
+| Quantity                               | Status                                                                                                                         |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| $y_{0:T}$                              | Observed                                                                                                                       |
+| $\mathbb{P}_0$, $P_t$ (prior dynamics) | Given by the model. We must be able to **sample** from them (here, SCRM simulates trees), and sometimes evaluate their density |
+| $f_t(y_t \mid x_t)$                    | Given by the model, can be **evaluated** pointwise                                                                             |
+| $\mathbb{M}_0$, $M_t$                  | **Chosen by us**, must be easy to sample from                                                                                  |
+| $G_0$, $G_t$                           | **Computed** from the above, using the FK equations                                                                            |
+| $\mathbb{Q}_t$, $L_t$                  | **Unknown**. This is what the particles approximate: $\mathbb{Q}_t \approx \sum_n W_t^n \delta_{X_t^n}$                        |
+
+So $\mathbb{M}_0$ and $M_t$ are not "information": they are tools we choose. The information is in $\mathbb{P}_0$, $P_t$, $f_t$ and $y$.
+
+**How to get the potentials.** You aren't supposed to work out all four. The system is underdetermined on purpose, and the free choice is exactly what the guided filter lets you design.
 1. **You choose the proposals** $\mathbb{M}_0$ and $M_t$. These are design choices.
 2. **The potentials then follow** from the two equations:
 $$
-G_0(x_0) = f_0(y_0\mid x_0)\,\frac{d\mathbb{P}_0}{d\mathbb{M}_0}(x_0),
+G_0(x_0) = f_0(y_0 \mid x_0)\,\frac{d\mathbb{P}_0}{d\mathbb{M}_0}(x_0),
 \qquad
-G_t(x_{t-1},x_t) = f_t(y_t\mid x_t)\,\frac{dP_t(x_{t-1},\cdot)}{dM_t(x_{t-1},\cdot)}(x_t).
+G_t(x_{t-1},x_t) = f_t(y_t \mid x_t)\,\frac{dP_t(x_{t-1},\cdot)}{dM_t(x_{t-1},\cdot)}(x_t).
 $$
-With densities, these become $G_0 = f_0\, \dfrac{p_0}{m_0}$ and $G_t = f_t\, \dfrac{p_t(x_t\mid x_{t-1})}{m_t(x_t\mid x_{t-1})}$.
+With densities, these become
+$$
+G_0 = f_0\,\frac{p_0}{m_0},
+\qquad
+G_t = f_t\,\frac{p_t(x_t \mid x_{t-1})}{m_t(x_t \mid x_{t-1})}.
+$$
+The two equations only make sure that
+$$
+\mathbb{M}_t(dx_{0:t})\, G_0(x_0)\prod_{s=1}^{t} G_s(x_{s-1},x_s) = \mathbb{P}_t(dx_{0:t})\prod_{s=0}^{t} f_s(y_s \mid x_s).
+$$
 
-The two equations only make sure that $\mathbb{M}_t \prod G_s = \mathbb{P}_t \prod f_s$. That means every valid choice targets **the same** $\mathbb{Q}_t$ and the same $L_t = p(y_{0:t})$. The choice changes the variance of the estimates, not what is being estimated.
+#### Why consider different approaches
+What we see above means that every valid choice targets **the same** $\mathbb{Q}_t$ and the same $L_t = p(y_{0:t})$. ==With an infinite number of particles, all the filters retrieve the distribution that we aant. But for a finite number of particles $N$ the variance of the estimates is different depending on the filter.==
 
 **Requirements on the choice of $M_t$**
-- **Support:** $M_t(x_{t-1},\cdot)$ must give positive probability wherever $P_t(x_{t-1},dx_t)f_t(y_t\mid x_t)$ does. Otherwise the Radon–Nikodym derivative doesn't exist.
+
+- **Support:** $M_t(x_{t-1},\cdot)$ must give positive probability wherever $P_t(x_{t-1},dx_t)\,f_t(y_t \mid x_t)$ does. Otherwise the Radon–Nikodym derivative doesn't exist.
 - **Practical:** you need to be able to **sample** from $M_t$ and **evaluate** $G_t$ pointwise.
 
 **Some possible choices**
 
 | Choice of $M_t$ | Resulting $G_t$ |
 |---|---|
-| $P_t$ | $f_t(y_t\mid x_t)$: the **bootstrap** filter, a special case of guided |
-| $\propto P_t(x_{t-1},dx_t)\,f_t(y_t\mid x_t)$ (optimal) | $p(y_t\mid x_{t-1})$, which doesn't depend on $x_t$ |
-| An approximation of the optimal one (e.g. from a Gaussian or linearised model) | $f_t \cdot p_t/m_t$ |
+| $P_t$ | $f_t(y_t \mid x_t)$: the **bootstrap** filter, a special case of guided |
+| $\propto P_t(x_{t-1},dx_t)\, f_t(y_t \mid x_t)$ (optimal) | $p(y_t \mid x_{t-1})$, which doesn't depend on $x_t$ |
+| An approximation of the optimal one (e.g. from a Gaussian or linearised model) | $f_t \cdot p_t / m_t$ |
 
-So the bootstrap filter is just one solution of the guided equations, the one where you pick $M_t = P_t$.
+So the bootstrap filter is just one solution of the guided equations: the one where you pick $M_t = P_t$.
 
 ### Bootstrap vs Guided (qualitative)
+
+#### Algorithms 
+Algorithm for the bootstrap
+
+$$
+\begin{array}{rl}
+\hline
+& \textbf{Algorithm 10.4: Bootstrap filter} \\
+\hline
+& \text{Operations involving index } n \text{ must be performed} \\
+& \textbf{for } n=1,\ldots,N \textbf{ do} \\
+& \quad X_0^n\sim P_0(dx_0) \\
+& \quad w_0^n\gets f_0(y_0\mid X_0^n) \\
+& \quad W_0^n\gets w_0^n\big/\sum_{m=1}^N w_0^m \\
+& \textbf{for } t=1 \textbf{ to } T \textbf{ do} \\
+& \quad \textbf{if } \operatorname{ESS}(W_{t-1}^{1:N})<\operatorname{ESS}_{\min} \textbf{ then} \\
+& \quad\quad A_t^{1:N}\sim\operatorname{resample}(W_{t-1}^{1:N}) \\
+& \quad\quad \widetilde{w}_{t-1}^n\gets 1 \\
+& \quad \textbf{else} \\
+& \quad\quad A_t^n\gets n \\
+& \quad\quad \widetilde{w}_{t-1}^n\gets w_{t-1}^n \\
+& \quad \textbf{end if} \\
+& \quad X_t^n\sim P_t(X_{t-1}^{A_t^n},dx_t) \\
+& \quad w_t^n\gets \widetilde{w}_{t-1}^n f_t(y_t\mid X_t^n) \\
+& \quad W_t^n\gets w_t^n\big/\sum_{m=1}^N w_t^m \\
+& \textbf{end for} \\
+\hline
+\end{array}
+$$
+
+Algorithm for the guided
+$$
+\begin{array}{rl}
+\hline
+& \textbf{Algorithm 10.5:} \text{Guided particle filter (GPF)} \\
+& \text{Operations involving index } n \text{ must be performed} \\
+& \text{for } n=1,\ldots,N. \\
+\hline
+1: & X_0^n\sim M_0(dx_0) \\
+2: & w_0^n\gets G_0(X_0^n)
+\qquad \triangleright\ \text{where } G_0(x_0):=
+\dfrac{P_0(dx_0)f_0(y_0\mid x_0)}{M_0(dx_0)} \\
+3: & W_0^n\gets w_0^n\big/\sum_{m=1}^{N}w_0^m \\
+4: & \textbf{for } t=1 \textbf{ to } T \textbf{ do} \\
+5: & \quad \textbf{if } \operatorname{ESS}(W_{t-1}^{1:N})<\operatorname{ESS}_{\min}
+\textbf{ then} \\
+6: & \quad\quad A_{t-1}^{1:N}\gets
+\operatorname{resample}(W_{t-1}^{1:N}) \\
+7: & \quad\quad \widehat{w}_{t-1}^n\gets 1 \\
+8: & \quad \textbf{else} \\
+9: & \quad\quad A_{t-1}^n\gets n \\
+10: & \quad\quad \widehat{w}_{t-1}^n\gets w_{t-1}^n \\
+11: & \quad \textbf{end if} \\
+12: & \quad X_t^n\sim M_t(X_{t-1}^{A_{t-1}^n},dx_t) \\
+13: & \quad w_t^n\gets \widehat{w}_{t-1}^n
+G_t(X_{t-1}^{A_{t-1}^n},X_t^n) \\
+& \qquad\triangleright\ \text{where } G_t(x_{t-1},x_t):=
+\dfrac{f_t(y_t\mid x_t)P_t(x_{t-1},dx_t)}
+{M_t(x_{t-1},dx_t)} \\
+14: & \quad W_t^n\gets w_t^n\big/\sum_{m=1}^{N}w_t^m \\
+15: & \textbf{end for} \\
+\hline
+\end{array}
+$$
+
+#### Discussion
 The two filters differ in **when the observation $y_t$ is used**:
 - The **bootstrap** filter moves particles first and only uses $y_t$ afterwards, to score them.
 - The **guided** filter uses $y_t$ while it moves them.
@@ -483,15 +620,349 @@ The bootstrap filter isn't simply worse. It has real advantages:
 
 The last point applies to your paper. Each mutation carries little information about the tree, so the bootstrap-style approach is reasonable step by step. The real problem there is that the relevant information is spread **far ahead** along the genome. That's why the authors don't build a guided proposal: they add a lookahead, which corresponds to the auxiliary FK model in your notes.
 
+### Auxiliary particle filter (APF)
+
+The auxiliary particle filter is a variant of the guided filter that **looks ahead before resampling**. It multiplies the potentials by a user-chosen function $\eta_t(x_t) \approx p(y_{t+1}\mid x_t)$, so particles are selected for how well they explain the past **and** how promising they are for the next observations. The target is unchanged in the end, because the $\eta$ factors telescope. Only the variance changes.
+
+#### Resampling uses the past, auxiliary function the future
+
+**What resampling uses.** In the bootstrap and guided filters, the resampling weights at time $t$ are
+
+$$
+W_t^n \propto G_t(X_{t-1}^{A_t^n}, X_t^n),
+$$
+
+which depend only on $y_{0:t}$. So resampling looks **backward**: it keeps the particles that explained the past well. It never sees $y_{t+1}$.
+
+**The implicit bet.** Resampling assumes that "a particle that explained the past well will explain the future well". In a Markov model, this is only partly true. Given the current state, the future does not depend on the past:
+
+$$
+p(y_{t+1:T} \mid x_{0:t}, y_{0:t}) = p(y_{t+1:T} \mid x_t).
+$$
+
+So a particle's future success is predicted by $p(y_{t+1:T}\mid x_t)$, a function of its **current state** $x_t$. Its past score does not measure this.
+
+**Two kinds of waste.** Because resampling ignores the future, it makes two kinds of mistakes:
+
+- **Good past, bad future.** The particle is duplicated at time $t$. At $t+1$, all its copies get tiny weights. Those slots in the $N$ particles were wasted.
+- **Mediocre past, good future.** The particle is killed at time $t$, before $y_{t+1}$ can show that it was promising. Resampling is irreversible, so this region of the state space is lost for good.
+
+**What $\eta_t$ changes.** In the auxiliary FK model, the weight becomes
+
+$$
+w_t^n = G_t(X_{t-1}^{A_t^n}, X_t^n)\,\frac{\eta_t(X_t^n)}{\eta_{t-1}(X_{t-1}^{A_t^n})}.
+$$
+
+The resampling decision at $t+1$ therefore uses
+
+$$
+\text{resampling weight} \;\propto\; \underbrace{\text{fit to } y_{0:t}}_{\text{bootstrap/guided}} \;\times\; \underbrace{\eta_t(x_t) \approx p(y_{t+1}\mid x_t)}_{\text{prediction of the future}}.
+$$
+
+Information about $y_{t+1}$ is moved to **before** the irreversible selection step.
+
+**Why the variance drops.** Take the bootstrap case. The next weight of a particle is $f_{t+1}(y_{t+1}\mid X_{t+1})$, with $X_{t+1} \sim P_{t+1}(x_t, \cdot)$. By the law of total variance, its variability has two sources:
+
+$$
+\operatorname{Var}\big(f_{t+1}\big)
+= \underbrace{\operatorname{Var}\Big(\mathbb{E}\big[f_{t+1} \mid x_t\big]\Big)}_{\text{between ancestors}}
++ \underbrace{\mathbb{E}\Big[\operatorname{Var}\big(f_{t+1} \mid x_t\big)\Big]}_{\text{randomness of the move}},
+\qquad
+\mathbb{E}\big[f_{t+1} \mid x_t\big] = p(y_{t+1}\mid x_t).
+$$
+
+- The **between-ancestors** part comes from some ancestors being much better placed than others for $y_{t+1}$.
+- With $\eta_t(x_t) = p(y_{t+1}\mid x_t)$, this part is already used when choosing the ancestors. At $t+1$, the potential is divided by $\eta_t$, so it is removed from the next weights:
+
+$$
+\tilde G_{t+1} = G_{t+1}\,\frac{\eta_{t+1}(x_{t+1})}{\eta_t(x_t)}.
+$$
+
+- Only the **randomness of the move** remains. The weights are flatter, the ESS stays higher, and fewer particles are wasted. Since resampling is triggered less often, path degeneracy is also reduced.
+
+**Summary.**
+
+| | Bootstrap / guided | Auxiliary |
+|---|---|---|
+| Resampling at $t$ uses | $y_{0:t}$ | $y_{0:t}$ and a prediction of $y_{t+1}$ (or more) via $\eta_t$ |
+| Selection criterion | Past fit | Past fit $\times$ future promise |
+| Source of next-step weight variance | Between ancestors + move | Mostly the move |
+| Target at time $t$ | $p(x_{0:t}\mid y_{0:t})$ | $\propto p(x_{0:t}\mid y_{0:t})\,\eta_t(x_t)$, corrected by $1/\eta_t$ |
+
+**In the paper.** A single mutation says little about the tree, and the evidence against a wrong tree often appears only far ahead along the genome. Without lookahead, wrong trees are duplicated at a waypoint and penalised only later, after diversity has been lost. The lookahead likelihood $\tilde p(\text{future } y \mid x_{s_j})$ plays the role of $\eta$ at each waypoint. Particles that fit upcoming mutations are favoured **before** resampling.
+
+#### The ideal auxiliary function, and idea of flat weights
+
+**Why $p(y_{t+1:T}\mid x_t)$ is optimal.** Take
+
+$$
+\eta_t(x_t) = p(y_{t+1:T}\mid x_t).
+$$
+
+The auxiliary target then becomes the full smoothing distribution:
+
+$$
+\mathbb{Q}_t(dx_{0:t}) \propto p(x_{0:t}\mid y_{0:t})\,p(y_{t+1:T}\mid x_t) = p(x_{0:t}\mid y_{0:T}).
+$$
+
+At every step, the particles already account for **all** the data, past and future. No later observation can reveal a particle as bad, so resampling never selects the wrong particles.
+
+**Why it flattens the weights.** This $\eta$ satisfies a backward recursion:
+
+$$
+\eta_{t-1}(x_{t-1}) = \int P_t(x_{t-1},dx_t)\,f_t(y_t\mid x_t)\,\eta_t(x_t).
+$$
+
+So the auxiliary potential has mean 1 for **every** ancestor:
+
+$$
+\mathbb{E}\left[ f_t(y_t\mid X_t)\,\frac{\eta_t(X_t)}{\eta_{t-1}(x_{t-1})} \,\middle|\, x_{t-1} \right] = 1.
+$$
+
+- The **between-ancestors** variance disappears completely. Only the randomness of the move remains.
+- If you also use the matching proposal $M_t(x_{t-1},dx_t) = p(x_t\mid x_{t-1}, y_{t:T})\,dx_t$, then $G_t \equiv 1$. All weights are equal, the ESS stays at $N$, and no resampling is ever needed.
+- Intuition: a weight measures **surprise**. Here, $\eta_{t-1}$ already predicted $y_t$ exactly, so no particle is surprised.
+
+**Why it can't be computed.** $p(y_{t+1:T}\mid x_t)$ integrates over **all future paths** $x_{t+1:T}$:
+
+$$
+p(y_{t+1:T}\mid x_t) = \int \prod_{s=t+1}^{T} f_s(y_s\mid x_s)\,P_s(x_{s-1},dx_s).
+$$
+
+This is as hard as the original problem (it's the backward pass of a smoother). In the paper, it would mean summing over every possible sequence of trees and recombinations along the rest of the genome, which is intractable.
+
+**Practical approximations.** Any positive $\eta_t$ keeps the algorithm correct. A good one only lowers the variance. Two common simplifications, often combined:
+
+- **Short window:** look only at the next few observations, $\eta_t(x_t) \approx p(y_{t+1:t+h}\mid x_t)$.
+- **Simplified model:** compute that window likelihood under a cheaper model, e.g. ignore recombination so the current tree $x_t$ is assumed to persist.
+
+The paper's **lookahead likelihood** $\tilde p(\text{future } y \mid x_{s_j})$ follows this idea. It uses a window of upcoming mutations and a simplified likelihood (see the Appendix for its exact form), evaluated at each waypoint.
+
+#### THe algorithm
+
+$$
+\begin{array}{rl}
+\hline
+& \textbf{Algorithm 10.6:} \text{Auxiliary particle filter (APF)} \\
+& \text{Operations involving index } n \text{ must be performed} \\
+& \text{for } n=1,\ldots,N. \\
+\hline
+1: & X_0^n\sim M_0(dx_0) \\
+2: & w_0^n\gets G_0(X_0^n)
+\qquad \triangleright\ \text{where } G_0(x_0):=
+\dfrac{P_0(dx_0)f_0(y_0\mid x_0)}{M_0(dx_0)} \\
+3: & W_0^n\gets w_0^n\big/\sum_{m=1}^{N}w_0^m \\
+4: & \widetilde{w}_0^n\gets w_0^n\eta_0(X_0^n) \\
+5: & \widetilde{W}_0^n\gets \widetilde{w}_0^n\big/\sum_{m=1}^{N}\widetilde{w}_0^m \\
+6: & \textbf{for } t=1 \textbf{ to } T \textbf{ do} \\
+7: & \quad \textbf{if } \operatorname{ESS}(W_{t-1}^{1:N})<\operatorname{ESS}_{\min}
+\textbf{ then} \\
+8: & \quad\quad A_{t-1}^{1:N}\gets
+\operatorname{resample}(\widetilde{W}_{t-1}^{1:N}) \\
+9: & \quad\quad \widehat{w}_{t-1}^n\gets
+W_{t-1}^{A_{t-1}^n}\big/\widetilde{W}_{t-1}^{A_{t-1}^n} \\
+10: & \quad \textbf{else} \\
+11: & \quad\quad A_{t-1}^n\gets n \\
+12: & \quad\quad \widehat{w}_{t-1}^n\gets w_{t-1}^n \\
+13: & \quad \textbf{end if} \\
+14: & \quad X_t^n\sim M_t(X_{t-1}^{A_{t-1}^n},dx_t) \\
+15: & \quad w_t^n\gets \widehat{w}_{t-1}^n
+G_t(X_{t-1}^{A_{t-1}^n},X_t^n) \\
+& \qquad\triangleright\ \text{where } G_t(x_{t-1},x_t):=
+\dfrac{f_t(y_t\mid x_t)P_t(x_{t-1},dx_t)}
+{M_t(x_{t-1},dx_t)} \\
+16: & \quad W_t^n\gets w_t^n\big/\sum_{m=1}^{N}w_t^m \\
+17: & \quad \widetilde{w}_t^n\gets w_t^n\eta_t(X_t^n) \\
+18: & \quad \widetilde{W}_t^n\gets
+\widetilde{w}_t^n\big/\sum_{m=1}^{N}\widetilde{w}_t^m \\
+19: & \textbf{end for} \\
+\hline
+\end{array}
+$$
+
+
+
 ## "Methods" section of the paper
 ### Particle filter (algo 1)
+Here is the particle filter algorithm used in the paper. It is simply a guided filter: 
 
+$$
+\begin{array}{rl}
+\hline
+& \textbf{Algorithm 1: Particle filter} \\
+\hline
+& \textbf{Input: } y_{1:L} \\
+& \textbf{Output: } \text{Particles } \{(x_{1:L}^{(i)},w_L^{(i)})\}_{i=1}^N \text{ approximating } p(x_{1:L}\mid y_{1:L}) \\
+\hline
+1: & w_0^{(i)}\gets 1/N,\ x_0^{(i)}\gets \empty \quad (i=1,\ldots,N) \\
+2: & \textbf{for } s=0 \textbf{ to } L-1 \textbf{ do} \\
+3: & \quad \textit{Loop invariant: } \{(x_{1:s}^{(i)},w_s^{(i)})\}_{i=1}^N \sim p(x_{1:s}\mid y_{1:s}) \\
+4: & \quad \textbf{if } \operatorname{ESS}<N/2 \textbf{ then} \\
+5: & \quad\quad \text{Resample, with replacement, } \{x_{1:s}^{(i)}\} \text{ proportional to } \{w_s^{(i)}\} \\
+6: & \quad\quad w_s^{(i)}\gets N^{-1} \quad (i=1,\ldots,N) \\
+7: & \quad \textbf{end if} \\
+8: & \quad \textbf{for } i=1 \textbf{ to } N \textbf{ do} \\
+9: & \quad\quad \text{Sample } x_{s+1}^{(i)}\sim q(x_{s+1}\mid x_s^{(i)}) \\
+10: & \quad\quad w_{s+1}^{(i)}\gets w_s^{(i)}
+\dfrac{p(x_{s+1}^{(i)}\mid x_s^{(i)})}{q(x_{s+1}^{(i)}\mid x_s^{(i)})}
+g(y_{s+1}\mid x_{s+1}^{(i)}) \\
+11: & \quad \textbf{end for} \\
+12: & \textbf{end for} \\
+\hline
+\end{array}
+$$
+
+Algorithm 1 is the **generic guided PF of the course** written in "Typical algorithm, FK, and Filters"** of this document. It uses **adaptive resampling**. When the proposal equals the prior transition ($q = p$), the potential reduces to the likelihood and you get exactly the **bootstrap filter**. This case is given in **equation 6**. 
+
+**Index shift.**
+The paper's loci start at $s=1$ and the first particles come from $x_0 = \varnothing$. The course's time starts at $t=0$:
+$$
+\text{course } X_t \;\longleftrightarrow\; \text{paper } x_{t+1}, \qquad \text{course } y_t \;\longleftrightarrow\; \text{paper } y_{t+1}, \qquad T = L-1.
+$$
+
+
+**The FK model behind Algorithm 1**
+
+The state-space model is:
+
+| Name        | Course              | Paper equivalent           |
+| ----------- | ------------------- | -------------------------- |
+| Prior       | $P_0(dx_0)$         | $p(x_0)\,dx_0$             |
+| transitions | $P_t(x_{t-1},dx_t)$ | $p(x_t\mid x_{t-1})\,dx_t$ |
+| likelihood  | $f_t(y_t\mid x_t)$  | $g(y_t\mid x_t)$           |
+
+
+Algorithm 1 moves particles with $q$, so the FK components are:
+
+| FK component         | Algorithm 1 (general $q$)                                        | Bootstrap case ($q=p$)     |
+| -------------------- | ---------------------------------------------------------------- | -------------------------- |
+| $\mathbb{M}_0(dx_0)$ | $q(x_0)\,dx_0$ (the paper's $q(x_1\mid\varnothing)$)             | $p(x_0)\,dx_0$             |
+| $M_t(x_{t-1},dx_t)$  | $q(x_t\mid x_{t-1})\,dx_t$                                       | $p(x_t\mid x_{t-1})\,dx_t$ |
+| $G_0(x_0)$           | $\dfrac{p(x_0)}{q(x_0)}\,g(y_0\mid x_0)$                         | $g(y_0\mid x_0)$           |
+| $G_t(x_{t-1},x_t)$   | $\dfrac{p(x_t\mid x_{t-1})}{q(x_t\mid x_{t-1})}\,g(y_t\mid x_t)$ | $g(y_t\mid x_t)$           |
+
+This is the **guided FK** definition from the course, because
+$$
+M_t(x_{t-1},dx_t)\,G_t(x_{t-1},x_t) = P_t(x_{t-1},dx_t)\,f_t(y_t\mid x_t).
+$$
+In measure terms, $$G_t = f_t \cdot \dfrac{dP_t(x_{t-1},\cdot)}{dM_t(x_{t-1},\cdot)}.$$The ratio $p/q$ is a Radon–Nikodym derivative. Algorithm 2 makes this explicit. Since $\mathbb{M}_t \prod G_s = \mathbb{P}_t \prod f_s$, the guided model has the same $\mathbb{Q}_t$ and $L_t$ as the bootstrap model:
+$$
+\mathbb{Q}_t(dx_{0:t}) = \mathbb{P}(X_{0:t}\in dx_{0:t}\mid Y_{0:t}=y_{0:t}), \qquad L_t = p(y_{0:t}).
+$$
+That is the paper's loop invariant: the particles approximate $p(x_{1:s}\mid y_{1:s})$.
+
+**Algorithm 1 rewritten as the course's generic PF**
+The only structural change from the course is **adaptive resampling**. When the filter doesn't resample, each particle keeps its own ancestor ($A_t^n = n$) and **carries its weight forward**. If you resample at every step, $\hat w = 1$ always and you recover the course's algorithm exactly, with $w_t^n = G_t$.
+
+**Marginal likelihood ( just a remark, cf part at the end of the doc)**
+The paper remarks that we can estimate de marginal likelihood $p(y_{0:T})$ by the reset value of the weights from $1/N$ to $\frac1N\sum_i w_s^{(i)}$ and estimates $p(y_{0:T})$ by $\sum_i w_L^{(i)}$. It is **not used in the algorithm** as the authors don't need the marginal likelihood. It doesn't change the output of the algorithm as the particles have all the same weight after reset anyway. it's just the scale of p(y) that is lost. Some details are given in the Marginal likelihood part of the markdown file. 
+ 
+**Link to Algorithm 2 (Markov jump processes)**
+Algorithm 2 is the same FK filter, but one "time step" is now one interval between waypoints, $[s_j, s_{j+1})$:
+- $X_j$ is the **whole path segment** $x_{s_j:s_{j+1}}$;
+- $M_j = \xi,$ the proposal process on that segment;
+- $G_j = \dfrac{d\pi}{d\xi}(\text{segment}) \times \dfrac{d\pi(y\mid x)}{d\lambda}(\text{segment})$.
+
+There are no densities with respect to a fixed reference measure on a path space, so the paper uses Radon–Nikodym derivatives instead of $p/q$ and $g$. Formally, it's the same guided FK construction.
 ### CMJP (algo 2)
+$$
+\begin{array}{rl}
+\hline
+& \textbf{Algorithm 2: Particle filter for Markov jump processes} \\
+\hline
+& \textbf{Require: } y_{1:L}\in\mathcal{Y};\ \text{waypoints } 1=s_0<s_1<\cdots<s_K=L \\
+& \textbf{Ensure: } \text{particles } \{(x_{1:L}^{(i)},w_L^{(i)})\}_{i=1}^N \text{ approximating } \pi(X\mid Y=y_{1:L}) \\
+\hline
+1: & w_{s_0}^{(i)}\gets N^{-1},\ x_{1:1}^{(i)}\gets\varnothing \quad (i=1,\ldots,N) \\
+2: & \textbf{for } j=0 \textbf{ to } K-1 \textbf{ do} \\
+3: & \quad \textit{Loop invariant: } \{(x_{1:s_j}^{(i)},w_{s_j}^{(i)})\}_{i=1}^N \approx \pi(X_{1:s_j}\mid Y_{1:s_j}=y_{1:s_j}) \\
+4: & \quad \textbf{if } \operatorname{ESS}(\{w_{s_j}^{(i)}\})<N/2 \textbf{ then} \\
+5: & \quad\quad \text{Resample } \{x_{1:s_j}^{(i)}\} \text{ with probabilities} \propto \{w_{s_j}^{(i)}\} \\
+6: & \quad\quad w_{s_j}^{(i)}\gets N^{-1} \quad (i=1,\ldots,N) \\
+7: & \quad \textbf{end if} \\
+8: & \quad \textbf{for } i=1 \textbf{ to } N \textbf{ do} \\
+9: & \quad\quad \text{Sample } x_{s_j:s_{j+1}}^{(i)}\sim\xi_{s_j:s_{j+1}}\bigl(X_{s_j:s_{j+1}}\mid X_{s_j}=x_{s_j}^{(i)}\bigr) \\
+10: & \quad\quad w_{s_{j+1}}^{(i)}\gets w_{s_j}^{(i)}
+\dfrac{d\pi_{s_j:s_{j+1}}\bigl(X_{s_j:s_{j+1}}\mid X_{s_j}=x_{s_j}^{(i)}\bigr)} 
+{d\xi_{s_j:s_{j+1}}\bigl(X_{s_j:s_{j+1}}\mid X_{s_j}=x_{s_j}^{(i)}\bigr)}
+\dfrac{d\pi_{s_j:s_{j+1}}\bigl(Y_{s_j:s_{j+1}}\mid X_{s_j:s_{j+1}}=x_{s_j:s_{j+1}}^{(i)}\bigr)}
+{d\lambda_{s_j:s_{j+1}}\bigl(y_{s_j:s_{j+1}}\bigr)} \\
+11: & \quad \textbf{end for} \\
+12: & \textbf{end for} \\
+\hline
+\end{array}
+$$
+
+**Algorithm 1 vs. Algorithm 2: recap**
+
+Key differences
+1. **Time:** Algorithm 1 moves one locus at a time. Algorithm 2 moves one **interval between waypoints** at a time, and you choose the waypoints.
+2. **State per step:** Algorithm 1 samples one tree. Algorithm 2 samples a **path segment**, which can contain any number of jumps (recombinations).
+3. **Observations per step:** Algorithm 1 has exactly one observation per step. Algorithm 2 has **0, 1 or several** mutations per interval, and an interval with no mutations still changes the weights.
+4. **Weights:** the densities $p/q$ and $g$ become **Radon–Nikodym derivatives** $d\pi/d\xi$ and $d\pi/d\lambda$, because there's no fixed Lebesgue measure on path spaces.
+5. **Resampling:** Algorithm 1 can resample at any locus. Algorithm 2 can only resample **at waypoints**.
+
+The structure doesn't change: both are the course's generic PF on a guided FK model, with adaptive resampling. Both reduce to the bootstrap filter when the proposal equals the prior.
+
+Correspondence table
+Indices: course time $t$ corresponds to $s+1$ in Algorithm 1 and to interval $j$ in Algorithm 2.
+
+| Course notation | Algorithm 1 equivalent | Algorithm 2 equivalent |
+|---|---|---|
+| Time $t = 0,\dots,T$ | Locus $s+1$, with $s=0,\dots,L-1$ | Interval $[s_j,s_{j+1})$, with $j=0,\dots,K-1$ |
+| State $X_t$ | One tree $x_{s+1}$ | Path segment $x_{s_j:s_{j+1}}$ |
+| Observation $y_t$ | $y_{s+1}$ (exactly one) | $y_{s_j:s_{j+1}}$ (0, 1 or several events) |
+| Initial law $\mathbb{P}_0$ | $p(x_1)$, i.e. $p(\cdot\mid x_0=\varnothing)$ | Unconditional $\pi$ on $[s_0,s_1)$ |
+| Prior kernel $P_t(x_{t-1},dx_t)$ | $p(x_{s+1}\mid x_s)$ | $\pi_{s_j:s_{j+1}}(\cdot\mid X_{s_j}=x_{s_j})$ |
+| Proposal $\mathbb{M}_0$, $M_t(x_{t-1},dx_t)$ | $q(x_{s+1}\mid x_s)$ | $\xi_{s_j:s_{j+1}}(\cdot\mid X_{s_j}=x_{s_j})$ |
+| Likelihood $f_t(y_t\mid x_t)$ | $g(y_{s+1}\mid x_{s+1})$ | $\dfrac{d\pi}{d\lambda}(y_{s_j:s_{j+1}}\mid x_{s_j:s_{j+1}})$ (the Cox density, eq. 8, on the interval) |
+| Change-of-measure factor $\dfrac{dP_t}{dM_t}$ | $\dfrac{p(x_{s+1}\mid x_s)}{q(x_{s+1}\mid x_s)}$ | $\dfrac{d\pi}{d\xi}(x_{s_j:s_{j+1}}\mid x_{s_j})$ |
+| Potential $G_t(x_{t-1},x_t)$ | $\dfrac{p}{q}\,g$ | $\dfrac{d\pi}{d\xi}\cdot\dfrac{d\pi}{d\lambda}$ |
+| Reference measures | Implicit | Observations: $\lambda=(ds)^{\lvert y\rvert}$. Paths: $(ds)^{\lvert x\rvert}(du)^{2\lvert x\rvert}$ |
+| Resampling $A_t^n$ | Line 5, if ESS $<N/2$, at any locus | Line 5, if ESS $<N/2$, only at waypoints $s_j$ |
+| Weights $w_t^n$ | $w_{s+1}^{(i)}$ (line 10) | $w_{s_{j+1}}^{(i)}$ (line 10) |
+| Target $\mathbb{Q}_t(dx_{0:t})$ | $p(x_{1:s}\mid y_{1:s})$ | $\pi(X_{1:s_j}\mid Y_{1:s_j}=y_{1:s_j})$ |
+| Normalising constant $L_t$ | $p(y_{1:s})$ (optional remark) | $\pi_\theta(y_{1:s_j})$, a density w.r.t. $\lambda$ (optional remark) |
+| Bootstrap case ($M_t = P_t$) | $q=p$, so $G_t = g$ (eq. 6) | $\xi=\pi$, so $G_t = \dfrac{d\pi}{d\lambda}$ |
+### Using Lookahead likelihood to improve the filter (empty)
+
+$$
+\begin{array}{rl}
+\hline
+& \textbf{Algorithm 3: Markov-jump particle filter with lookahead} \\
+\hline
+& \textbf{Require: } y_{1:L}\in\mathcal{Y};\ \text{waypoints } 1=s_0<s_1<\cdots<s_K=L \\
+& \textbf{Ensure: } \text{particles } \{(x_{1:L}^{(i)},w_L^{(i)})\}_{i=1}^N \text{ approximating } \pi(X\mid Y_{1:L}=y_{1:L}) \\
+\hline
+1: & w_1^{(i)}\gets 1/N,\ v_1^{(i)}\gets 1/N,\ x_{1:1}^{(i)}\gets\varnothing \quad (i=1,\ldots,N) \\
+2: & \textbf{for } j=0 \textbf{ to } K-1 \textbf{ do} \\
+3: & \quad \textit{Loop invariant: } \{(x_{1:s_j}^{(i)},w_{s_j}^{(i)})\}_{i=1}^N \approx \pi^{1:s_j}(X_{1:s_j}\mid Y_{1:s_j}=y_{1:s_j}) \\
+4: & \quad \textit{Loop invariant: } \{(x_{1:s_j}^{(i)},v_{s_j}^{(i)})\}_{i=1}^N \approx \pi^{1:s_j}(X_{1:s_j}\mid Y_{1:s_j}=y_{1:L}) \\
+5: & \quad \textbf{if } \operatorname{ESS}(\{v_{s_j}^{(i)}\})<N/2 \textbf{ then} \\
+6: & \quad\quad \text{Resample } \{x_{1:s_j}^{(i)}\} \text{ with probabilities} \propto \{v_{s_j}^{(i)}\} \\
+7: & \quad\quad w_{s_j}^{(i)}\gets N^{-1}w_{s_j}^{(i)}/v_{s_j}^{(i)} \quad (i=1,\ldots,N) \\
+8: & \quad\quad v_{s_j}^{(i)}\gets N^{-1} \quad (i=1,\ldots,N) \\
+9: & \quad \textbf{end if} \\
+10: & \quad \textbf{for } i=1 \textbf{ to } N \textbf{ do} \\
+11: & \quad\quad \text{Sample } x_{s_j:s_{j+1}}^{(i)}\sim\xi_x\bigl(X_{s_j:s_{j+1}}\mid X_{s_j}=x_{s_j}^{(i)}\bigr) \\
+12: & \quad\quad w_{s_{j+1}}^{(i)}\gets w_{s_j}^{(i)}
+\dfrac{d\pi_x}{d\xi_x}\bigl(x_{s_j:s_{j+1}}^{(i)}\mid X_{s_j}=x_{s_j}^{(i)}\bigr)
+\dfrac{d\pi}{d\lambda}\bigl(y_{s_j:s_{j+1}}\mid X_{s_j:s_{j+1}}=x_{s_j:s_{j+1}}^{(i)}\bigr) \\
+12: & \quad\quad v_{s_{j+1}}^{(i)}\gets v_{s_j}^{(i)}
+\dfrac{d\pi_x}{d\xi_x}\bigl(x_{s_j:s_{j+1}}^{(i)}\mid X_{s_j}=x_{s_j}^{(i)}\bigr)
+\dfrac{d\tilde{\pi}^{s_{j+1}}}{d\tilde{\pi}^{s_j}}\bigl(y_{s_j:L}\mid X_{s_j:s_{j+1}}=x_{s_j:s_{j+1}}^{(i)}\bigr) \\
+13: & \quad \textbf{end for} \\
+14: & \textbf{end for} \\
+\hline
+\end{array}
+$$
+
+
 ### Choice of waypoints (empty) 
-### Lokkahead likelihood (empty)
+
 ### EM and Variationnal Bayes for MLE (empty)
 ## Other parts 
-
+### Misc
 - "Particle filters": Algo of smoothing for discrete process
 - "Continuous time & space Markov process": Adaptation of the algo to continuous time. 
 	- Use of the RN theorem
@@ -506,3 +977,76 @@ The last point applies to your paper. Each mutation carries little information a
 	- $\pi_x(x)$ is seen as a continuous Markov Jump process of parameter $\theta.$
 	- $\theta$ can be written as a fraction of 2 $\mathbb{E}.$ This quantity can be approximated by an EM algorithm. 
 	- An improvement (in which sense?) can be made with a Variation Bayes method, where $\theta_{VB}$ is sampled from a $\Gamma$ law. 
+
+### Marginal likelihood (remark in paper, not used in algo)
+#### The concept
+
+**Vocabulary.** The *marginal likelihood* is also called the *evidence* or the *normalising constant*. It is the probability (density) of the observed data once the hidden states have been integrated out:
+
+- **marginal**: we average over all possible hidden paths $x_{0:T}$ instead of fixing one;
+- **likelihood**: we read it as a function of the parameters $\theta$, i.e. "how well does $\theta$ explain the data?".
+
+**Formula.** For a state-space model with initial law $\mathbb{P}_0$, kernels $P_t$ and observation densities $f_t$:
+
+$$
+p_\theta(y_{0:T}) = \int_{\mathcal{X}^{T+1}} \prod_{t=0}^{T} f_t(y_t \mid x_t) \; \mathbb{P}_0(dx_0) \prod_{t=1}^{T} P_t(x_{t-1}, dx_t).
+$$
+
+It is the denominator in Bayes' formula:
+
+$$
+\mathbb{P}(X_{0:T} \in dx_{0:T} \mid Y_{0:T} = y_{0:T}) = \frac{1}{p_\theta(y_{0:T})} \prod_{t=0}^{T} f_t(y_t \mid x_t) \; \mathbb{P}_T(dx_{0:T}).
+$$
+
+#### Link with L_t in the course
+
+In a Feynman–Kac model, $L_t$ is the constant that makes $\mathbb{Q}_t$ a probability measure:
+
+$$
+L_t = \mathbb{E}_{\mathbb{M}_t}\left[ G_0(X_0) \prod_{s=1}^{t} G_s(X_{s-1}, X_s) \right].
+$$
+
+- **Bootstrap FK** ($M_t = P_t$, $G_t = f_t$): $L_t$ is exactly the integral above, so $L_t = p_\theta(y_{0:t})$.
+- **Guided FK**: since $M_t G_t = P_t f_t$, the integrand is the same, so again $L_t = p_\theta(y_{0:t})$.
+
+The ratios are the one-step predictive densities:
+
+$$
+\ell_t = \frac{L_t}{L_{t-1}} = p_\theta(y_t \mid y_{0:t-1}), \qquad L_T = \prod_{t=0}^{T} \ell_t \quad (\ell_0 = L_0).
+$$
+
+**Particle estimate.** At each step, $\ell_t$ is approximated by the mean of the unnormalised weights:
+
+$$
+\ell_t^N = \frac{1}{N} \sum_{n=1}^{N} w_t^n, \qquad L_T^N = \prod_{t=0}^{T} \ell_t^N.
+$$
+
+#### What the paper does
+
+**The quantity.** The paper writes it $P(Y = y)$, or $\pi_\theta(y_{1:L})$ in the Markov jump process section. Because mutation loci are continuous, it is a *density* with respect to $\lambda(dy) = (ds)^{|y|}$.
+
+**The approximation.** When particles are resampled, the weights are reset to the mean weight instead of $N^{-1}$:
+
+$$
+w_s^{(i)} \leftarrow \frac{1}{N} \sum_{j=1}^{N} w_s^{(j)} \quad \text{instead of} \quad w_s^{(i)} \leftarrow \frac{1}{N}.
+$$
+
+Then the marginal likelihood is estimated by the total final weight:
+
+$$
+\pi_\theta(y_{1:L}) \approx \sum_{i=1}^{N} w_L^{(i)}.
+$$
+
+**Why it matches $L_T^N$.**
+
+- The weights start at $1/N$, so the total weight is $1$.
+- Each reweighting multiplies the total weight by the mean potential $\ell_t^N$.
+- Resetting each weight to the mean keeps the total weight unchanged.
+
+So, at the end, $\sum_i w_L^{(i)} = \prod_t \ell_t^N = L_T^N$.
+
+**Remarks.**
+
+- This is a side remark in the text: line 6 of the algorithm box still resets the weights to $N^{-1}$.
+- The authors warn that the estimate has high variance.
+- They do not use it for inference: $\theta$ is estimated from the sampled genealogies with SEM or Variational Bayes.
