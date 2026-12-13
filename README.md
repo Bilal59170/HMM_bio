@@ -1,6 +1,6 @@
 # Particle filters for demographic inference from genomes
 
-Code for the project of "Sequential Monte Carlo" course of ENSAE and Datascience Masters course. We infer local genealogical trees along the genome with particle filters. We follow the Markov jump particle filter framework of the paper below.
+Code for the project of the "Sequential Monte Carlo" course of ENSAE and M2DS. We infer local genealogical trees along the genome with particle filters. We follow the Markov jump particle filter framework of the paper below.
 
 **Code:**
 - `pf_genomics_smc.ipynb`: generates synthetic data with a known dynamics of the population $N_e.$ Runs the Bootstrap and Auxiliary particle filters with library [`particles`](https://github.com/nchopin/particles), and compares the inferred trees with the true ones.
